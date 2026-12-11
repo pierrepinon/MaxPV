@@ -79,8 +79,37 @@ extern "C"{
   #include "lwip/inet.h"
   #include "lwip/dns.h"
   #include "lwip/init.h"
+  #include "lwip/netif.h"
 }
 #include <tcp_axtls.h>
+
+/*
+  IPv4 / IPv6 dual stack helpers
+
+  lwIP's ip_addr_t is a tagged union as soon as LWIP_IPV6 is enabled: the
+  '.addr' member used by the IPv4 only flavour of this library does not exist
+  anymore, addresses must be handled through ip_addr_t / ip_2_ip4() / ip_2_ip6().
+  The helpers below keep a single code path for both flavours.
+*/
+
+// build an IPAddress (IPv4 or IPv6) out of a lwIP address
+static inline IPAddress axt_IPAddress_from_ip_addr(const ip_addr_t* addr) {
+#if LWIP_IPV6
+  return IPAddress(addr);
+#else
+  return IPAddress(addr->addr);
+#endif
+}
+
+// true when the lwIP address is an IPv4 one (always true without IPv6)
+static inline bool axt_ip_addr_is_v4(const ip_addr_t* addr) {
+#if LWIP_IPV6
+  return IP_IS_V4(addr);
+#else
+  (void) addr;
+  return true;
+#endif
+}
 
 /*
   Async Client Error Return Tracker
@@ -244,8 +273,13 @@ bool AsyncClient::connect(IPAddress ip, uint16_t port){
 #endif
   if (_pcb) //already connected
     return false;
-  ip_addr_t addr;
-  addr.addr = ip;
+  ip_addr_t addr = ip;
+#if LWIP_IPV6
+  // a link local IPv6 destination needs a zone: use the default interface
+  if (IP_IS_V6(&addr) && ip6_addr_lacks_zone(ip_2_ip6(&addr), IP6_UNKNOWN)) {
+    ip6_addr_assign_zone(ip_2_ip6(&addr), IP6_UNKNOWN, netif_default);
+  }
+#endif
 #if LWIP_VERSION_MAJOR == 1
   netif* interface = ip_route(&addr);
   if (!interface){ //no route to host
@@ -274,12 +308,18 @@ bool AsyncClient::connect(const char* host, uint16_t port, bool secure){
 bool AsyncClient::connect(const char* host, uint16_t port){
 #endif
   ip_addr_t addr;
+#if LWIP_IPV6
+  // explicit resolve type: IPv4 first, then IPv6 (AAAA) as a fallback
+  err_t err = dns_gethostbyname_addrtype(host, &addr, (dns_found_callback)&_s_dns_found, this,
+                                        LWIP_DNS_ADDRTYPE_IPV4_IPV6);
+#else
   err_t err = dns_gethostbyname(host, &addr, (dns_found_callback)&_s_dns_found, this);
+#endif
   if(err == ERR_OK) {
 #if ASYNC_TCP_SSL_ENABLED
-    return connect(IPAddress(addr.addr), port, secure);
+    return connect(axt_IPAddress_from_ip_addr(&addr), port, secure);
 #else
-    return connect(IPAddress(addr.addr), port);
+    return connect(axt_IPAddress_from_ip_addr(&addr), port);
 #endif
   } else if(err == ERR_INPROGRESS) {
 #if ASYNC_TCP_SSL_ENABLED
@@ -328,7 +368,7 @@ AsyncClient& AsyncClient::operator=(const AsyncClient& other){
 }
 
 bool AsyncClient::operator==(const AsyncClient &other) {
-  return (_pcb != NULL && other._pcb != NULL && (_pcb->remote_ip.addr == other._pcb->remote_ip.addr) && (_pcb->remote_port == other._pcb->remote_port));
+  return (_pcb != NULL && other._pcb != NULL && ip_addr_cmp(&_pcb->remote_ip, &other._pcb->remote_ip) && (_pcb->remote_port == other._pcb->remote_port));
 }
 
 void AsyncClient::abort(){
@@ -702,9 +742,9 @@ void AsyncClient::_dns_found(const ip_addr *ipaddr){
 #endif
   if(ipaddr){
 #if ASYNC_TCP_SSL_ENABLED
-    connect(IPAddress(ipaddr->addr), _connect_port, _pcb_secure);
+    connect(axt_IPAddress_from_ip_addr(ipaddr), _connect_port, _pcb_secure);
 #else
-    connect(IPAddress(ipaddr->addr), _connect_port);
+    connect(axt_IPAddress_from_ip_addr(ipaddr), _connect_port);
 #endif
   } else {
     if(_error_cb)
@@ -834,7 +874,9 @@ uint16_t AsyncClient::getMss(){
 uint32_t AsyncClient::getRemoteAddress() {
   if(!_pcb)
     return 0;
-  return _pcb->remote_ip.addr;
+  if (!axt_ip_addr_is_v4(&_pcb->remote_ip))
+    return 0; // IPv4 view of an IPv6 peer: see remoteIP()
+  return ip_2_ip4(&_pcb->remote_ip)->addr;
 }
 
 uint16_t AsyncClient::getRemotePort() {
@@ -846,7 +888,9 @@ uint16_t AsyncClient::getRemotePort() {
 uint32_t AsyncClient::getLocalAddress() {
   if(!_pcb)
     return 0;
-  return _pcb->local_ip.addr;
+  if (!axt_ip_addr_is_v4(&_pcb->local_ip))
+    return 0; // IPv4 view of an IPv6 local address: see localIP()
+  return ip_2_ip4(&_pcb->local_ip)->addr;
 }
 
 uint16_t AsyncClient::getLocalPort() {
@@ -856,7 +900,13 @@ uint16_t AsyncClient::getLocalPort() {
 }
 
 IPAddress AsyncClient::remoteIP() {
+#if LWIP_IPV6
+  if(!_pcb)
+    return IPAddress();
+  return IPAddress(&_pcb->remote_ip);
+#else
   return IPAddress(getRemoteAddress());
+#endif
 }
 
 uint16_t AsyncClient::remotePort() {
@@ -864,7 +914,13 @@ uint16_t AsyncClient::remotePort() {
 }
 
 IPAddress AsyncClient::localIP() {
+#if LWIP_IPV6
+  if(!_pcb)
+    return IPAddress();
+  return IPAddress(&_pcb->local_ip);
+#else
   return IPAddress(getLocalAddress());
+#endif
 }
 
 uint16_t AsyncClient::localPort() {
@@ -1073,7 +1129,13 @@ AsyncServer::AsyncServer(IPAddress addr, uint16_t port)
 
 AsyncServer::AsyncServer(uint16_t port)
   : _port(port)
+#if LWIP_IPV6
+  // IP_ANY_TYPE is lwIP's "any" address of type IPADDR_TYPE_ANY:
+  // the listening pcb then accepts both IPv4 and IPv6 connections.
+  , _addr(IP_ANY_TYPE)
+#else
   , _addr((uint32_t) IPADDR_ANY)
+#endif
   , _noDelay(false)
   , _pcb(0)
   , _connect_cb(0)
@@ -1118,9 +1180,22 @@ void AsyncServer::begin(){
   }
 
   tcp_setprio(pcb, TCP_PRIO_MIN);
-  ip_addr_t local_addr;
-  local_addr.addr = (uint32_t) _addr;
-  err = tcp_bind(pcb, &local_addr, _port);
+  // _addr is converted to a (const ip_addr_t*): IPv4, IPv6, or any type
+  // when the server was created without an explicit address (dual stack)
+  const ip_addr_t* bind_addr = _addr;
+  err = tcp_bind(pcb, bind_addr, _port);
+#if LWIP_IPV6
+  if (err != ERR_OK && IP_IS_ANY_TYPE_VAL(*bind_addr)) {
+    // lwIP refused the dual stack bind: fall back to an IPv4 only listener
+    tcp_close(pcb);
+    pcb = tcp_new();
+    if (!pcb) {
+      return;
+    }
+    tcp_setprio(pcb, TCP_PRIO_MIN);
+    err = tcp_bind(pcb, IP4_ADDR_ANY, _port);
+  }
+#endif
   // Failures are ERR_ISCONN or ERR_USE
   if (err != ERR_OK) {
     tcp_close(pcb);

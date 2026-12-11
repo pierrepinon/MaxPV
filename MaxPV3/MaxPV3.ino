@@ -47,6 +47,7 @@
 
 #include <LittleFS.h>
 #include <ESP8266WiFi.h>
+#include <AddrList.h>          // énumération des adresses IPv4/IPv6 (core ESP8266)
 #include <ESP8266mDNS.h>
 #include <DNSServer.h>
 #include <TZ.h>
@@ -378,7 +379,27 @@ AsyncWiFiManager  wifiManager(&webServer, &dnsServer);
   static_sn = WiFi.subnetMask().toString();
   static_dns1 = WiFi.dnsIP(0).toString();
   static_dns2 = WiFi.dnsIP(1).toString();
-      
+
+  // Affichage des adresses IPv6 (l'adresse globale SLAAC peut arriver
+  // quelques instants après la connexion WiFi : voir espTransmitInfos)
+  logSerial ( F("[ESP]"), F("Etat IPv6 de l'interface station") );
+  if ( espIPv6Supported ( ) ) {
+    String ipv6Global, ipv6Ula, ipv6LinkLocal;
+    espIPv6Addresses ( ipv6Global, ipv6Ula, ipv6LinkLocal );
+    msg = F("Adresse IPv6 globale : ");
+    msg += ( ipv6Global.length() > 0 ) ? ipv6Global : F("aucune (SLAAC en cours ou réseau sans IPv6)");
+    logSerial ( F("[ESP]"), msg );
+    if ( ipv6Ula.length() > 0 ) {
+      msg = F("Adresse IPv6 locale (ULA) : ");
+      msg += ipv6Ula;
+      logSerial ( F("[ESP]"), msg );
+    }
+    msg = F("Adresse IPv6 lien local : ");
+    msg += ( ipv6LinkLocal.length() > 0 ) ? ipv6LinkLocal : F("aucune");
+    logSerial ( F("[ESP]"), msg );
+  }
+  else logSerial ( F("[ESP]"), F("IPv6 non compilé (variante lwIP sans IPv6)") );
+
   WiFi.setAutoReconnect(true);
   wifiManager.setDebugOutput(false);
   delay(5);
@@ -830,7 +851,99 @@ void espTransmitInfos (void)
     yield();
     mqttClient.publish(MQTT_SYS_RESET_REASON, 0, true, ESP.getResetReason().c_str());
     yield();
+    // Publication systématique : un message vide efface la valeur retenue
+    // lorsque l'IPv6 n'est plus disponible
+    mqttClient.publish(MQTT_SYS_IPV6,       0, true, espIPv6String ( ).c_str());
+    yield();
   }
+}
+
+
+///////////////////////////////////////////////////////////////////
+// Informations IPv6 de l'ESP                                    //
+// L'IPv6 est actif si le core ESP8266 a été compilé avec une     //
+// variante lwIP IPv6 (voir platformio.ini / options de l'IDE)    //
+///////////////////////////////////////////////////////////////////
+
+bool espIPv6Supported (void)
+{
+#if LWIP_IPV6
+  return true;
+#else
+  return false;
+#endif
+}
+
+///////////////////////////////////////////////////////////////////
+// Adresses IPv6 de l'interface station                          //
+// global    : adresse IPv6 globale 2000::/3 (routable), vide si //
+//             aucune                                             //
+// ula       : adresse IPv6 locale (ULA fc00::/7), vide si aucune//
+// linkLocal : adresse IPv6 lien local fe80::, vide si aucune    //
+///////////////////////////////////////////////////////////////////
+
+void espIPv6Addresses ( String& global, String& ula, String& linkLocal )
+{
+  global.reserve(46);
+  ula.reserve(46);
+  linkLocal.reserve(46);
+  global = "";
+  ula = "";
+  linkLocal = "";
+#if LWIP_IPV6
+  for (auto address : addrList) {
+    if ( !address.isV6() ) continue;                    // IPv4
+    if ( address.ifnumber() != STATION_IF ) continue;   // point d'accès ou autre
+    // On ne retient que les adresses validées (pas les adresses en cours de DAD)
+    if ( !ip6_addr_isvalid ( netif_ip6_addr_state ( address.interface(), address._num - 1 ) ) ) continue;
+    const ip6_addr_t* ip6 = ip_2_ip6 ( address.ipFromNetifNum() );
+    if ( ip6_addr_islinklocal ( ip6 ) ) {
+      if ( linkLocal.length() == 0 ) linkLocal = address.toString();
+    }
+    // ip6_addr_isglobal() teste le préfixe 2000::/3 : les adresses locales
+    // (ULA fc00::/7) n'y sont pas, elles ne sont donc pas routables sur
+    // Internet et ne doivent pas être présentées comme l'adresse globale
+    else if ( ip6_addr_isglobal ( ip6 ) ) {
+      if ( global.length() == 0 ) global = address.toString();
+    }
+    else if ( ula.length() == 0 ) ula = address.toString();
+  }
+#endif
+}
+
+// Durée de mise en cache des adresses IPv6 (en millisecondes)
+#define IPV6_ADDRESSES_CACHE_MS   10000
+
+///////////////////////////////////////////////////////////////////
+// Adresses IPv6 sous forme de chaîne, pour l'affichage et MQTT  //
+// "globale; locale; lien local" (vide si pas d'IPv6)            //
+// Les adresses évoluent rarement : le résultat est mis en cache //
+// pour éviter des allocations à chaque appel (toutes les 2 s)   //
+///////////////////////////////////////////////////////////////////
+
+const String& espIPv6String (void)
+{
+  static String result;
+  static unsigned long lastUpdate = 0;
+  static bool initialized = false;
+
+  if ( initialized && (( millis() - lastUpdate ) < IPV6_ADDRESSES_CACHE_MS) ) return result;
+
+  String ipv6Global, ipv6Ula, ipv6LinkLocal;
+  espIPv6Addresses ( ipv6Global, ipv6Ula, ipv6LinkLocal );
+  result = "";
+  if ( ipv6Global.length() > 0 ) result += ipv6Global;
+  if ( ipv6Ula.length() > 0 ) {
+    if ( result.length() > 0 ) result += F("; ");
+    result += ipv6Ula;
+  }
+  if ( ipv6LinkLocal.length() > 0 ) {
+    if ( result.length() > 0 ) result += F("; ");
+    result += ipv6LinkLocal;
+  }
+  lastUpdate = millis();
+  initialized = true;
+  return result;
 }
 
 ///////////////////////////////////////////////////////////////////
@@ -1416,11 +1529,21 @@ void startMqtt (void)
   mqttClient.onConnect(onMqttConnect);        // Appel de la fonction lors d'une connexion MQTT établie
   mqttClient.onDisconnect(onMqttDisconnect);  // Appel de la fonction lors d'une déconnexion MQTT
   mqttClient.onMessage(onMqttMessage);        // Appel de la fonction lors de la réception d'un message MQTT  
-  _ipmqtt.fromString(mqttIP);
   if ( mqttUser.length() != 0 ) {
      mqttClient.setCredentials(mqttUser.c_str(), mqttPass.c_str());
   }
-  mqttClient.setServer(_ipmqtt, mqttPort);
+  // Le serveur MQTT peut être une adresse IPv4, une adresse IPv6 ou un nom
+  // d'hôte (résolution A puis AAAA) : IPAddress::fromString() échoue pour un nom
+  if ( _ipmqtt.fromString(mqttIP) ) mqttClient.setServer(_ipmqtt, mqttPort);
+  else {
+    // la librairie MQTT conserve le pointeur du nom d'hôte : tampon stable
+    static char mqttHost[128];
+    if ( mqttIP.length() >= sizeof(mqttHost) ) {
+      logSerial ( F("[ESP]"), F("Nom du serveur MQTT trop long, il sera tronqué") );
+    }
+    mqttIP.toCharArray(mqttHost, sizeof(mqttHost));
+    mqttClient.setServer(mqttHost, mqttPort);
+  }
   mqttClient.setWill(MQTT_STATE, 0, true, "disconnected");
   mqttConnect();
   delay(3000);  
@@ -1902,6 +2025,13 @@ void remoteRelay ( int state )
   String urlCommand;
   urlCommand.reserve(128);
 
+  // Le parseur d'URL de la librairie HTTP ne gère pas les adresses IPv6
+  // littérales (crochets) : on accepte une IPv4 ou un nom d'hôte
+  if ( relaisDistantIP.indexOf(':') >= 0 ) {
+    logMqtt ( F("[ESP]"), F("Relais distant : adresse IPv6 littérale non supportée, utilisez un nom d'hôte") );
+    return;
+  }
+
   urlCommand = F("http://");
   urlCommand += relaisDistantIP;
   urlCommand += F(":");
@@ -2126,6 +2256,28 @@ void setWebHandlers (void) {
         struct tm *pTime = localtime(&timestamp );
         strftime(buffer, 32, "%H:%M:%S", pTime);
         response = String(buffer);
+      }
+      else if ( request->hasParam ( F("ipv6") ) ) {
+        // adresse IPv6 globale 2000::/3 (chaîne vide si le réseau n'en fournit pas)
+        String ipv6Global, ipv6Ula, ipv6LinkLocal;
+        espIPv6Addresses ( ipv6Global, ipv6Ula, ipv6LinkLocal );
+        response = ipv6Global;
+      }
+      else if ( request->hasParam ( F("ipv6ula") ) ) {
+        // adresse IPv6 locale (ULA fc00::/7)
+        String ipv6Global, ipv6Ula, ipv6LinkLocal;
+        espIPv6Addresses ( ipv6Global, ipv6Ula, ipv6LinkLocal );
+        response = ipv6Ula;
+      }
+      else if ( request->hasParam ( F("ipv6ll") ) ) {
+        // adresse IPv6 lien local (fe80::...)
+        String ipv6Global, ipv6Ula, ipv6LinkLocal;
+        espIPv6Addresses ( ipv6Global, ipv6Ula, ipv6LinkLocal );
+        response = ipv6LinkLocal;
+      }
+      else if ( request->hasParam ( F("ipv6all") ) ) {
+        // adresses IPv6 disponibles : "globale; locale; lien local"
+        response = espIPv6String ( );
       }
       else response = F("Unknown request");
       request->send ( 200, "text/plain", response );

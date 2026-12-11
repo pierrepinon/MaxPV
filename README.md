@@ -52,7 +52,8 @@ Le fonctionnement de MaxPV! nécessite une connexion à votre réseau local en W
 ## Programmation du Wemos
 * Configurez l'IDE Arduino sur la carte "Wemos D1 mini clone" avec les paramètres suivants : 
   * **Flash size: 4 MB (FS: 1MB, OTA: 1019KB)**,
-  * **Erase Flash: All Flash Contents**
+  * **Erase Flash: All Flash Contents**,
+  * **lwIP Variant: v2 IPv6 Higher Bandwidth** (variante avec IPv6, voir la section [IPv6](#ipv6)).
 
 ![IDE Config ESP](images/configIDEESP.png)
 * Installez la librairie **ElegantOTA** à partir du gestionnaire de librairies.
@@ -127,6 +128,35 @@ Utilisation typique : le relais secondaire pilote une pompe de piscine. On peut 
 
 ## API
 L'API permet d'interfacer MaxPV! avec des systèmes externes comme un système de domotique. L'API a été revue en profondeur comparativement à la version précédente de EcoPV. L'API est décrite dans la [Documentation API](Documentation%20API/API_MaxPV.pdf).
+Quatre paramètres supplémentaires concernent IPv6 : `api/get?ipv6` (adresse IPv6 globale 2000::/3), `api/get?ipv6ula` (adresse locale ULA fc00::/7), `api/get?ipv6ll` (adresse lien local) et `api/get?ipv6all` (toutes celles disponibles, séparées par « ; »).
+
+## IPv6
+MaxPV! fonctionne en double pile IPv4 / IPv6. L'IPv6 dépend de la variante lwIP utilisée à la compilation du firmware du Wemos :
+* **Arduino IDE** : Outils > *lwIP Variant* > **v2 IPv6 Higher Bandwidth** (ou **v2 IPv6 Lower Memory** si la mémoire est juste).
+* **PlatformIO** : l'option est déjà positionnée dans *platformio.ini* (`build_flags = -DPIO_FRAMEWORK_ARDUINO_LWIP2_IPV6_HIGHER_BANDWIDTH`).
+
+Les copies locales des librairies *ESPAsyncTCP* et *AsyncPing* présentes dans le dossier *Librairies IDE* ont été adaptées pour fonctionner aussi bien avec lwIP IPv4 que lwIP double pile : ce sont elles qui rendent le serveur Web et les connexions sortantes accessibles en IPv6.
+
+Les deux piles sont actives en même temps : l'adresse IPv4 statique configurée par l'assistant reste l'accès habituel et, en complément, le Wemos s'attribue automatiquement une adresse IPv6 lien local (`fe80::...`), une adresse IPv6 globale dès que le routeur annonce un préfixe (SLAAC / route advertisement) et, le cas échéant, une adresse locale ULA (`fd00::...`). Il n'y a ni configuration IPv6 statique ni DHCPv6 : seule l'autoconfiguration SLAAC est utilisée, IPv4 reste donc nécessaire au premier démarrage.
+
+Sont accessibles en IPv4 comme en IPv6 :
+* le serveur Web (pages, API, WebSocket), y compris la mise à jour OTA ;
+* les connexions sortantes vers le broker MQTT (une adresse IPv6 littérale ou un nom d'hôte ne résolvant qu'en AAAA sont acceptés) ;
+* le client HTTP du relais distant, à condition d'indiquer un nom d'hôte et non un littéral IPv6 (le parseur d'URL de la librairie ne gère pas les crochets).
+
+Les adresses IPv6 utilisées sont visibles :
+* sur la liaison série au démarrage (adresse globale, adresse locale ULA et adresse lien local) ;
+* dans la page Administration, champ « Adresse(s) IPv6 » en lecture seule, rafraîchi toutes les 15 secondes ;
+* par l'API (`api/get?ipv6`, `?ipv6ula`, `?ipv6ll`, `?ipv6all`) ;
+* sur le topic MQTT `maxpv/SYS/ipv6` (message vidé si plus aucune adresse : l'information n'est jamais périmée).
+
+Seules les adresses validées sont publiées : une adresse en cours de détection de doublon (DAD) n'apparaît pas. Une adresse locale ULA est distinguée de l'adresse globale car elle n'est pas routable sur Internet.
+
+Limites à connaître :
+* mDNS (`maxpv.local`) ne publie que l'adresse IPv4 : pour un accès en IPv6, utilisez l'adresse littérale entre crochets (`http://[2a01:db8::1234]/`).
+* Le ping de surveillance du WatchDog Wifi est un ping ICMPv4 : renseignez l'adresse IPv4 du serveur DNS.
+* Le serveur FTP optionnel et le point d'accès de configuration restent en IPv4.
+* Aucune adresse IPv6 n'est affectée si le réseau n'annonce pas de préfixe : MaxPV! continue de fonctionner normalement en IPv4.
 
 ## WatchDog Wifi
 Un WatchDog Wifi est implémenté. L'activation est possible dans la page administration.

@@ -13,7 +13,7 @@
     <link href="maxpv.css" rel="stylesheet">
 </head>
 
-<body onload="fillConfigMaxPV ( )">
+<body onload="fillConfigMaxPV ( );fillIPv6 ( )">
 
     <nav class="navbar navbar-expand-md navbar-dark fixed-top bg-dark">
         <div class="container-fluid">
@@ -79,6 +79,14 @@
                     </div>
                 </div>
                 <div class="row mb-3">
+                    <div class="col-12">
+                        <label for="ipv6" class="form-label">Adresse(s) IPv6 MaxPV!
+                            <span class="text-muted">(globale, locale ou lien local - SLAAC, lecture seule)</span></label>
+                        <input type="text" class="form-control text-center" id="ipv6"
+                            placeholder="aucune adresse IPv6" disabled>
+                    </div>
+                </div>
+                <div class="row mb-3">
                     <div class="col-6">
                         <label for="gateway" class="form-label">Passerelle</label>
                         <input type="text" class="form-control text-center" id="gateway" placeholder="xxx.xxx.xxx.xxx"
@@ -131,10 +139,10 @@
                 </div>    
                 <div class="row mb-3">
                     <div class="col-6">
-                        <label for="mqtt_ip" class="form-label">IP du serveur MQTT</label>
-                        <input type="text" class="form-control text-center" id="mqtt_ip" placeholder="xxx.xxx.xxx.xxx"
+                        <label for="mqtt_ip" class="form-label">Serveur MQTT (IP ou nom)</label>
+                        <input type="text" class="form-control text-center" id="mqtt_ip" placeholder="xxx.xxx.xxx.xxx ou IPv6"
                             required
-                            pattern="^((\d|[1-9]\d|1\d\d|2[0-4]\d|25[0-5])\.){3}(\d|[1-9]\d|1\d\d|2[0-4]\d|25[0-5])$">
+                            pattern="^[0-9A-Za-z._:%-]{1,45}$">
                     </div>
                     <div class="col-6">
                         <label for="mqtt_port" class="form-label">Port MQTT</label>
@@ -175,10 +183,10 @@
                 </div>    
                 <div class="row mb-3">
                     <div class="col-6">
-                        <label for="remoterelay_ip" class="form-label">IP du relais</label>
-                        <input type="text" class="form-control text-center" id="remoterelay_ip" placeholder="xxx.xxx.xxx.xxx"
+                        <label for="remoterelay_ip" class="form-label">Hôte du relais (IP ou nom)</label>
+                        <input type="text" class="form-control text-center" id="remoterelay_ip" placeholder="xxx.xxx.xxx.xxx ou nom"
                             required
-                            pattern="^((\d|[1-9]\d|1\d\d|2[0-4]\d|25[0-5])\.){3}(\d|[1-9]\d|1\d\d|2[0-4]\d|25[0-5])$">
+                            pattern="^[0-9A-Za-z._-]{1,45}$">
                     </div>
                     <div class="col-6">
                         <label for="remoterelay_port" class="form-label">Port</label>
@@ -389,6 +397,21 @@
             }
             xhttp1.open("GET", "api/get?configmaxpv", true); xhttp1.send();
         }
+
+        function fillIPv6() {
+            var xhttp = new XMLHttpRequest();
+            xhttp.onreadystatechange = function () {
+                if (this.readyState == 4 && this.status == 200) {
+                    var txt = this.responseText.trim();
+                    document.getElementById("ipv6").value = (txt.length > 0) ? txt : "aucune adresse IPv6";
+                }
+            }
+            xhttp.open("GET", "api/get?ipv6all", true); xhttp.send();
+        }
+
+        // l'adresse IPv6 globale peut être attribuée après le chargement
+        // de la page (SLAAC) : on rafraîchit périodiquement le champ
+        setInterval(fillIPv6, 15000);
 
         function saveConfigMaxPV() {
             var xhttp = new XMLHttpRequest();

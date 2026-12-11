@@ -206,4 +206,5 @@
 #define MQTT_SYS_MAX_FREE       "maxpv/SYS/maxFreeBlockSize"
 #define MQTT_SYS_CPU_FREQ       "maxpv/SYS/cpuFrequency"
 #define MQTT_SYS_RESET_REASON   "maxpv/SYS/lastResetReason"
+#define MQTT_SYS_IPV6           "maxpv/SYS/ipv6"        // adresses IPv6 (voir espIPv6String)
 #define MQTT_LOGGER             "maxpv/SYS/logger"
