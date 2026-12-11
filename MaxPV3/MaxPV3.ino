@@ -167,6 +167,10 @@ Ticker safeBoostOffTimer;
 // Compteur général à la seconde
 unsigned long generalCounterSecond = 0;
 
+// Instant (millis) de la dernière tentative de connexion MQTT
+unsigned long mqttLastConnectTry = 0;
+
+
 // Flag indiquant la nécessité de rebooter MaxPV!
 bool shouldReboot = false;
 // Flag indiquant la nécessité de sauvegarder la configuration de MaxPV!
@@ -1453,6 +1457,18 @@ void eachSecondTasks(void)
 
   yield();
 
+  // Reprise de la connexion MQTT : quand la connexion TCP échoue dès le
+  // démarrage, AsyncMqttClient ne rappelle pas onMqttDisconnect et reste dans
+  // l'état CONNECTING, ce qui bloque tout nouvel essai. On force alors un
+  // retour à l'état DISCONNECTED avant de retenter.
+  if ( (mqttActive == ON) && (!mqttClient.connected ())
+       && ( (millis() - mqttLastConnectTry) > (MQTT_CONNECT_RETRY * 1000UL) ) ) {
+    mqttClient.disconnect(true);
+    mqttConnect();
+  }
+
+  yield();
+
   // On ping le dns1 périodiquement, ici tous les 30 secondes, 2 fois maxi, timeout 1000 ms, sir le watchdog wifi est actif
   if ((generalCounterSecond % 30 == 7) && (wtdWifiActive==ON)) {
     IPAddress _dns1;
@@ -1552,6 +1568,7 @@ void startMqtt (void)
 
 void mqttConnect (void)
 { 
+  mqttLastConnectTry = millis();
   mqttClient.connect();  
 };
 
